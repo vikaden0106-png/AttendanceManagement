@@ -1,0 +1,16 @@
+body { margin: 0; background: #f3f6fa; color: #17243b; font: 16px system-ui, sans-serif; }
+main { max-width: 1000px; margin: 36px auto; padding: 28px; background: white; border-radius: 12px; }
+label { display: block; margin: 12px 0; }
+select, input, button { font: inherit; margin: 4px; padding: 7px 10px; }
+button { border: 1px solid #234a77; border-radius: 6px; background: #eef4ff; color: #173c66; }
+button:enabled { cursor: pointer; }
+button:disabled { opacity: .55; }
+table { width: 100%; margin-top: 16px; border-collapse: collapse; }
+td, th { text-align: left; padding: 8px; border-bottom: 1px solid #dfe6ee; }
+[role=alert] { color: #9c2525; }
+
+#blazor-error-ui { display: none; position: fixed; bottom: 0; inset-inline: 0; padding: 12px 20px; background: #fff3cc; z-index: 1000; }
+
+.site-nav { max-width: 1000px; margin: 20px auto 0; padding: 0 20px; display: flex; flex-wrap: wrap; gap: 16px; }
+.site-nav a { color: #173c66; }
+.site-nav a.active { font-weight: 700; }
