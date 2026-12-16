@@ -25,7 +25,7 @@ public class AttendanceController : ControllerBase
         if (!await _db.Lessons.AnyAsync(x => x.Id == lessonId, ct)) return NotFound("Занятие не найдено.");
         var records = await _records.GetByLessonAsync(lessonId, ct);
         return Ok(records.Select(x => new {
-            x.Id, x.StudentId,
+            x.Id, x.StudentId, x.AttendanceStatusId,
             Student = $"{x.Student!.LastName} {x.Student.FirstName} {x.Student.MiddleName}".Trim(),
             Status = x.AttendanceStatus!.Name, x.Comment, x.MarkTime
         }));
@@ -33,7 +33,27 @@ public class AttendanceController : ControllerBase
 
     [HttpPut("lesson/{lessonId:guid}")]
     public async Task<IActionResult> Mark(Guid lessonId, [FromBody] AttendanceMarkRequest request,
-        CancellationToken ct)
+        CancellationToken ct) => await SaveMark(lessonId, request, false, ct);
+
+    [HttpPost("lesson/{lessonId:guid}")]
+    public async Task<IActionResult> Create(Guid lessonId, AttendanceMarkRequest request, CancellationToken ct) =>
+        await SaveMark(lessonId, request, true, ct);
+
+    [HttpGet("{id:guid}")]
+    public async Task<IActionResult> GetRecord(Guid id, CancellationToken ct)
+    {
+        var record = await _records.GetByIdAsync(id, ct);
+        if (record is null) return NotFound();
+        return Ok(new { record.Id, record.StudentId, record.LessonId,
+            record.AttendanceStatusId, record.Comment, record.MarkTime });
+    }
+
+    [HttpDelete("{id:guid}")]
+    public async Task<IActionResult> Delete(Guid id, CancellationToken ct) =>
+        await _records.DeleteAsync(id, ct) ? NoContent() : NotFound();
+
+    private async Task<IActionResult> SaveMark(Guid lessonId, AttendanceMarkRequest request,
+        bool createOnly, CancellationToken ct)
     {
         var lesson = await _db.Lessons.AsNoTracking()
             .FirstOrDefaultAsync(x => x.Id == lessonId, ct);
@@ -45,16 +65,18 @@ public class AttendanceController : ControllerBase
             return BadRequest("Статус посещения не найден.");
 
         var record = await _records.GetAsync(request.StudentId, lessonId, ct);
+        if (createOnly && record is not null) return Conflict("Отметка уже существует.");
         if (record is null)
         {
             record = new AttendanceRecord { StudentId = request.StudentId, LessonId = lessonId };
         }
         record.AttendanceStatusId = request.AttendanceStatusId;
-        record.Comment = request.Comment;
+        record.Comment = request.Comment ?? string.Empty;
         record.MarkTime = DateTime.UtcNow;
         await _records.SaveAsync(record, ct);
-        return Ok(new { record.Id, record.StudentId, record.LessonId,
-            record.AttendanceStatusId, record.Comment, record.MarkTime });
+        var result = new { record.Id, record.StudentId, record.LessonId,
+            record.AttendanceStatusId, record.Comment, record.MarkTime };
+        return createOnly ? CreatedAtAction(nameof(GetRecord), new { id = record.Id }, result) : Ok(result);
     }
 
     [HttpGet("student/{studentId:guid}")]
