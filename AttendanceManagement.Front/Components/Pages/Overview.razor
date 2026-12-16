@@ -1,0 +1,179 @@
+@page "/overview"
+@using System.Net.Http.Json
+@inject IHttpClientFactory Clients
+
+<PageTitle>История, отчёт и справочники</PageTitle>
+<main>
+<h1>История, отчёт и справочники</h1>
+@if (error is not null)
+{
+    <p role="alert">@error</p>
+}
+
+<label>Группа
+    <select @bind="groupId" @bind:after="SelectGroup" disabled="@busy">
+        <option value="@Guid.Empty">Выберите группу</option>
+        @foreach (var group in groups)
+        {
+            <option value="@group.Id">@group.Name</option>
+        }
+    </select>
+</label>
+
+<h2>История студента</h2>
+<label>Студент
+    <select @bind="studentId" @bind:after="ClearHistory" disabled="@(busy || groupId == Guid.Empty)">
+        <option value="@Guid.Empty">Выберите студента</option>
+        @foreach (var student in students)
+        {
+            <option value="@student.Id">@student.LastName @student.FirstName @student.MiddleName</option>
+        }
+    </select>
+</label>
+<button disabled="@(busy || studentId == Guid.Empty)" @onclick="LoadHistory">Показать историю</button>
+@if (history is { Length: > 0 })
+{
+    <table>
+        <thead><tr><th>Дата</th><th>Предмет</th><th>Статус</th><th>Комментарий</th></tr></thead>
+        <tbody>
+        @foreach (var row in history)
+        {
+            <tr><td>@row.LessonDate.ToString("dd.MM.yyyy")</td><td>@row.Subject</td><td>@row.Status</td><td>@row.Comment</td></tr>
+        }
+        </tbody>
+    </table>
+}
+else if (history is not null)
+{
+    <p>У студента пока нет отметок.</p>
+}
+
+<h2>Отчёт по группе</h2>
+<label>С <input type="date" @bind="from" @bind:after="ClearReport" disabled="@busy" /></label>
+<label>По <input type="date" @bind="to" @bind:after="ClearReport" disabled="@busy" /></label>
+<button disabled="@(busy || groupId == Guid.Empty)" @onclick="LoadReport">Сформировать отчёт</button>
+@if (report is { Length: > 0 })
+{
+    <table>
+        <thead><tr><th>Студент</th><th>Статус</th><th>Количество</th></tr></thead>
+        <tbody>
+        @foreach (var row in report)
+        {
+            <tr><td>@row.LastName @row.FirstName</td><td>@row.Status</td><td>@row.Count</td></tr>
+        }
+        </tbody>
+    </table>
+}
+else if (report is not null)
+{
+    <p>За выбранный период отметок нет.</p>
+}
+
+<h2>Справочники</h2>
+<button disabled="@busy" @onclick="LoadTeachers">Показать преподавателей</button>
+<button disabled="@busy" @onclick="LoadSubjects">Показать дисциплины</button>
+@if (teachers is not null)
+{
+    <h3>Преподаватели</h3>
+    <ul>
+    @foreach (var teacher in teachers)
+    {
+        <li>@teacher.FullName</li>
+    }
+    </ul>
+}
+@if (subjects is not null)
+{
+    <h3>Дисциплины</h3>
+    <ul>
+    @foreach (var subject in subjects)
+    {
+        <li>@subject.Name</li>
+    }
+    </ul>
+}
+</main>
+
+@code {
+    private Guid groupId, studentId;
+    private Named[] groups = [];
+    private Student[] students = [];
+    private HistoryRow[]? history;
+    private ReportRow[]? report;
+    private Teacher[]? teachers;
+    private Named[]? subjects;
+    private DateTime from = new(2026, 12, 1);
+    private DateTime to = new(2026, 12, 5);
+    private bool busy;
+    private string? error;
+
+    protected override Task OnInitializedAsync() => Execute(async api =>
+        groups = await Read<Named>(api, "api/reference/groups"));
+
+    private Task SelectGroup()
+    {
+        studentId = Guid.Empty;
+        students = [];
+        ClearHistory();
+        ClearReport();
+        return Execute(async api =>
+        {
+            if (groupId != Guid.Empty)
+                students = await Read<Student>(api, $"api/reference/students?groupId={groupId}");
+        });
+    }
+
+    private void ClearHistory() => history = null;
+    private void ClearReport() => report = null;
+
+    private Task LoadHistory() => Execute(async api =>
+        history = await Read<HistoryRow>(api, $"api/attendance/student/{studentId}"));
+
+    private Task LoadReport() => Execute(async api =>
+    {
+        if (from.Date > to.Date)
+        {
+            error = "Начальная дата должна быть раньше конечной или совпадать с ней.";
+            return;
+        }
+
+        var path = FormattableString.Invariant($"api/attendance/report?groupId={groupId}&from={from:yyyy-MM-dd}&to={to:yyyy-MM-dd}");
+        report = (await api.GetFromJsonAsync<GroupReport>(path))?.Records ?? [];
+    });
+
+    private Task LoadTeachers() => Execute(async api =>
+        teachers = await Read<Teacher>(api, "api/reference/teachers"));
+
+    private Task LoadSubjects() => Execute(async api =>
+        subjects = await Read<Named>(api, "api/reference/subjects"));
+
+    private async Task Execute(Func<HttpClient, Task> action)
+    {
+        if (busy) return;
+        busy = true;
+        error = null;
+        try
+        {
+            using var api = Clients.CreateClient("AttendanceApi");
+            await action(api);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
+        {
+            error = "Не удалось загрузить данные. Проверьте запуск API и попробуйте ещё раз.";
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private static async Task<T[]> Read<T>(HttpClient api, string path) =>
+        await api.GetFromJsonAsync<T[]>(path) ?? [];
+
+    private record Named(Guid Id, string Name);
+    private record Student(Guid Id, string LastName, string FirstName, string? MiddleName);
+    private record Teacher(string FullName);
+    private record HistoryRow(DateTime LessonDate, string Subject, string Status, string? Comment);
+    private record ReportRow(string LastName, string FirstName, string Status, int Count);
+    private record GroupReport(ReportRow[] Records);
+}

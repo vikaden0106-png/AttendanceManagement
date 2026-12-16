@@ -1,0 +1,214 @@
+@page "/"
+@using System.Net.Http.Json
+@inject IHttpClientFactory Clients
+
+<PageTitle>Журнал посещаемости</PageTitle>
+<main>
+<h1>Журнал посещаемости</h1>
+@if (error is not null)
+{
+    <p role="alert">@error</p>
+}
+<label>Группа
+    <select @bind="groupId" @bind:after="SelectGroup" disabled="@busy">
+        <option value="@Guid.Empty">Выберите группу</option>
+        @foreach (var group in groups) { <option value="@group.Id">@group.Name</option> }
+    </select>
+</label>
+<label>Занятие
+    <select @bind="lessonId" @bind:after="LoadJournal" disabled="@busy">
+        <option value="@Guid.Empty">Выберите занятие</option>
+        @foreach (var lesson in lessons)
+        {
+            <option value="@lesson.Id">@lesson.LessonDate.ToString("dd.MM.yyyy") · @lesson.Subject · пара @lesson.LessonNumber</option>
+        }
+    </select>
+</label>
+@if (lessonId != Guid.Empty)
+{
+    <button disabled="@busy" @onclick="LoadJournal">Обновить журнал</button>
+    <table>
+        <thead><tr><th>Обучающийся</th><th>Статус</th><th>Комментарий</th><th>Действия</th></tr></thead>
+        <tbody>
+        @foreach (var student in students)
+        {
+            var row = records.FirstOrDefault(x => x.StudentId == student.Id);
+            <tr @key="student.Id">
+                <td>@student.LastName @student.FirstName @student.MiddleName</td>
+                <td>
+                    <select aria-label="Статус для @student.LastName" value="@(row?.AttendanceStatusId ?? Guid.Empty)"
+                            disabled="@busy" @onchange="args => SetStatus(student.Id, row, args)">
+                        <option value="@Guid.Empty" disabled>Нет отметки</option>
+                        @foreach (var status in statuses)
+                        {
+                            <option value="@status.Id">@status.Name</option>
+                        }
+                    </select>
+                </td>
+                <td>@row?.Comment</td>
+                <td>
+                    @if (row is not null)
+                    {
+                        <button disabled="@busy" @onclick="() => Edit(row.Id)">Изменить</button>
+                        <button disabled="@busy" @onclick="() => Delete(row.Id)">Удалить</button>
+                    }
+                </td>
+            </tr>
+        }
+        </tbody>
+    </table>
+    @if (records.Length == 0) { <p>Отметок пока нет.</p> }
+    <h2>@(editing ? "Редактирование отметки" : "Новая отметка")</h2>
+    <label>Обучающийся
+        <select @bind="studentId" disabled="@(busy || editing)">
+            <option value="@Guid.Empty">Выберите обучающегося</option>
+            @foreach (var student in students)
+            {
+                <option value="@student.Id">@student.LastName @student.FirstName @student.MiddleName</option>
+            }
+        </select>
+    </label>
+    <label>Статус
+        <select @bind="statusId" disabled="@busy">
+            <option value="@Guid.Empty">Выберите статус</option>
+            @foreach (var status in statuses) { <option value="@status.Id">@status.Name</option> }
+        </select>
+    </label>
+    <label>Комментарий <input @bind="comment" disabled="@busy" /></label>
+    <button disabled="@(busy || studentId == Guid.Empty || statusId == Guid.Empty)" @onclick="Save">
+        @(editing ? "Сохранить изменения" : "Добавить отметку")
+    </button>
+    @if (editing) { <button disabled="@busy" @onclick="ResetForm">Отмена</button> }
+}
+</main>
+
+@code {
+    private Guid groupId, lessonId, studentId, statusId;
+    private Named[] groups = [], statuses = [];
+    private Lesson[] lessons = [];
+    private Student[] students = [];
+    private Row[] records = [];
+    private string? comment, error;
+    private bool editing, busy;
+    private string JournalPath => $"api/attendance/lesson/{lessonId}";
+
+    protected override Task OnInitializedAsync() => Execute(async api =>
+    {
+        groups = await Read<Named>(api, "api/reference/groups");
+        statuses = await Read<Named>(api, "api/reference/statuses");
+    });
+
+    private Task SelectGroup()
+    {
+        lessonId = Guid.Empty;
+        lessons = [];
+        students = [];
+        records = [];
+        ResetForm();
+        return Execute(async api =>
+        {
+            if (groupId == Guid.Empty) return;
+            lessons = await Read<Lesson>(api, $"api/lessons?groupId={groupId}");
+            students = await Read<Student>(api, $"api/reference/students?groupId={groupId}");
+        });
+    }
+
+    private Task LoadJournal()
+    {
+        ResetForm();
+        records = [];
+        return Execute(Refresh);
+    }
+
+    private async Task Refresh(HttpClient api)
+    {
+        if (lessonId != Guid.Empty) records = await Read<Row>(api, JournalPath);
+    }
+
+    private Task Edit(Guid id) => Execute(async api =>
+    {
+        var record = await api.GetFromJsonAsync<Mark>($"api/attendance/{id}");
+        if (record is null) return;
+        studentId = record.StudentId;
+        statusId = record.AttendanceStatusId;
+        comment = record.Comment;
+        editing = true;
+    });
+
+    private Task SetStatus(Guid id, Row? row, ChangeEventArgs args) => Execute(async api =>
+    {
+        if (!Guid.TryParse(args.Value?.ToString(), out var status) || status == Guid.Empty) return;
+        var mark = new Mark(id, status, row?.Comment);
+        using var response = row is null
+            ? await api.PostAsJsonAsync(JournalPath, mark)
+            : await api.PutAsJsonAsync(JournalPath, mark);
+        await Check(response);
+        ResetForm();
+        await Refresh(api);
+    });
+
+    private Task Save() => Execute(async api =>
+    {
+        var mark = new Mark(studentId, statusId, comment);
+        using var response = editing
+            ? await api.PutAsJsonAsync(JournalPath, mark)
+            : await api.PostAsJsonAsync(JournalPath, mark);
+        await Check(response);
+        ResetForm();
+        await Refresh(api);
+    });
+
+    private Task Delete(Guid id) => Execute(async api =>
+    {
+        using var response = await api.DeleteAsync($"api/attendance/{id}");
+        await Check(response);
+        ResetForm();
+        await Refresh(api);
+    });
+
+    private async Task Execute(Func<HttpClient, Task> action)
+    {
+        if (busy) return;
+        busy = true;
+        error = null;
+        try
+        {
+            using var api = Clients.CreateClient("AttendanceApi");
+            await action(api);
+        }
+        catch (HttpRequestException ex)
+        {
+            error = $"Ошибка API: {ex.Message}";
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private static async Task Check(HttpResponseMessage response)
+    {
+        if (response.IsSuccessStatusCode) return;
+        var body = await response.Content.ReadAsStringAsync();
+        throw new HttpRequestException(string.IsNullOrWhiteSpace(body)
+            ? $"HTTP {(int)response.StatusCode}" : body);
+    }
+
+    private static async Task<T[]> Read<T>(HttpClient api, string path) =>
+        await api.GetFromJsonAsync<T[]>(path) ?? [];
+
+    private void ResetForm()
+    {
+        editing = false;
+        studentId = Guid.Empty;
+        statusId = Guid.Empty;
+        comment = null;
+    }
+
+    private record Named(Guid Id, string Name);
+    private record Lesson(Guid Id, DateTime LessonDate, int LessonNumber, string Subject);
+    private record Student(Guid Id, string FirstName, string LastName, string? MiddleName);
+    private record Row(Guid Id, Guid StudentId, Guid AttendanceStatusId, string? Comment);
+    private record Mark(Guid StudentId, Guid AttendanceStatusId, string? Comment);
+}
+
